@@ -1,44 +1,124 @@
-#!/bin/bash
-chcp 65001
 
+#!/bin/bash
+cd "$(dirname "$0")"
+
+echo "Создание базы данных..."
 sqlite3 movies_rating.db < db_init.sql
 
-echo "1. Найти все пары пользователей, оценивших один и тот же фильм. Устранить дубликаты, проверить отсутствие пар с самим собой. Для каждой пары должны быть указаны имена пользователей и название фильма, который они ценили. В списке оставить первые 100 записей."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "SELECT u1.name AS user1, u2.name AS user2, m.title FROM ratings AS r1 JOIN ratings AS r2 ON r1.movie_id = r2.movie_id JOIN users AS u1 ON r1.user_id = u1.id JOIN users AS u2 ON r2.user_id = u2.id JOIN movies AS m ON r1.movie_id = m.id WHERE r1.user_id < r2.user_id GROUP BY u1.name, u2.name, m.title ORDER BY m.title, u1.name, u2.name LIMIT 100"
-echo " "
+echo "1. Пары пользователей, оценивших один фильм (первые 100)"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+SELECT DISTINCT u1.name AS 'Пользователь 1',
+       u2.name AS 'Пользователь 2',
+       m.title AS 'Фильм'
+FROM ratings r1
+JOIN ratings r2
+  ON r1.movie_id = r2.movie_id AND r1.user_id < r2.user_id
+JOIN users u1 ON u1.id = r1.user_id
+JOIN users u2 ON u2.id = r2.user_id
+JOIN movies m ON m.id = r1.movie_id
+LIMIT 100;"
+echo ""
 
-echo "2. Найти 10 самых свежих оценок от разных пользователей, вывести названия фильмов, имена пользователей, оценку, дату отзыва в формате ГГГГ-ММ-ДД."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "SELECT DISTINCT m.title, u.name, r.rating, date(r.timestamp, 'unixepoch') AS review_date FROM ratings AS r JOIN users AS u ON r.user_id = u.id JOIN movies AS m ON r.movie_id = m.id ORDER BY r.timestamp DESC LIMIT 10"
-echo " "
+echo "2. Десять самых свежих оценок"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+SELECT m.title AS 'Фильм', u.name AS 'Пользователь',
+       r.rating AS 'Оценка', date(r.timestamp,'unixepoch') AS 'Дата отзыва'
+FROM ratings r
+JOIN users u ON u.id = r.user_id
+JOIN movies m ON m.id = r.movie_id
+ORDER BY r.timestamp DESC
+LIMIT 10;"
+echo ""
 
-echo "3. Вывести в одном списке все фильмы с максимальным средним рейтингом и все фильмы с минимальным средним рейтингом. Общий список отсортировать по году выпуска и названию фильма. В зависимости от рейтинга в колонке Рекомендуем для фильмов должно быть написано Да или Нет."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "WITH avg_ratings AS (SELECT m.id, m.title, m.year, AVG(r.rating) AS avg_rating FROM movies AS m JOIN ratings AS r ON m.id = r.movie_id GROUP BY m.id, m.title, m.year), min_max AS (SELECT MIN(avg_rating) AS min_rating, MAX(avg_rating) AS max_rating FROM avg_ratings) SELECT ar.year, ar.title, ar.avg_rating, CASE WHEN ar.avg_rating = mm.max_rating THEN 'Да' ELSE 'Нет' END AS Рекомендуем FROM avg_ratings ar CROSS JOIN min_max AS mm WHERE ar.avg_rating = mm.min_rating OR ar.avg_rating = mm.max_rating ORDER BY ar.year, ar.title"
-echo " "
+echo "3. Фильмы с максимальным и минимальным средним рейтингом"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+WITH a AS (
+ SELECT m.id, m.title, m.year, AVG(r.rating) avg_rating
+ FROM movies m JOIN ratings r ON r.movie_id=m.id
+ GROUP BY m.id,m.title,m.year
+), e AS (SELECT MAX(avg_rating) mx, MIN(avg_rating) mn FROM a)
+SELECT a.title AS 'Фильм', a.year AS 'Год',
+ ROUND(a.avg_rating,3) AS 'Средний рейтинг',
+ CASE WHEN a.avg_rating=e.mx THEN 'Да' ELSE 'Нет' END AS 'Рекомендуем'
+FROM a CROSS JOIN e
+WHERE a.avg_rating=e.mx OR a.avg_rating=e.mn
+ORDER BY a.year,a.title;"
+echo ""
 
-echo "4. Вычислить количество оценок и среднюю оценку, которую дали фильмам пользователи-женщины в период с 2010 по 2012 год."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "SELECT COUNT(*) AS количество_оценок, ROUND(AVG(r.rating), 2) AS средняя_оценка FROM ratings AS r JOIN users AS u ON r.user_id = u.id WHERE u.gender = 'female' AND strftime('%Y', date(r.timestamp, 'unixepoch')) BETWEEN '2010' AND '2012'"
-echo " "
+echo "4. Количество и средняя оценка от женщин за 2010–2012 годы"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+SELECT COUNT(*) AS 'Количество оценок',
+       ROUND(AVG(r.rating),3) AS 'Средняя оценка'
+FROM ratings r JOIN users u ON u.id=r.user_id
+WHERE LOWER(u.gender) IN ('female','f','женский','ж')
+AND date(r.timestamp,'unixepoch') >= '2010-01-01'
+AND date(r.timestamp,'unixepoch') < '2013-01-01';"
+echo ""
 
-echo "5. Составить список фильмов с указанием их средней оценки и места в рейтинге по средней оценке. Полученный список отсортировать по году выпуска и названиям фильмов. В списке оставить первые 20 записей."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "WITH avg_ratings AS (SELECT m.year, m.title, AVG(r.rating) AS avg_rating FROM movies AS m JOIN ratings AS r ON m.id = r.movie_id GROUP BY m.id, m.year, m.title), ranked AS (SELECT year, title, ROUND(avg_rating, 2) AS средняя_оценка, RANK() OVER (ORDER BY avg_rating DESC) AS место_в_рейтинге FROM avg_ratings) SELECT * FROM ranked ORDER BY year, title LIMIT 20"
-echo " "
+echo "5. Первые 20 фильмов со средним рейтингом и местом в рейтинге"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+WITH a AS (
+ SELECT m.id,m.title,m.year,AVG(r.rating) avg_rating
+ FROM movies m JOIN ratings r ON r.movie_id=m.id
+ GROUP BY m.id,m.title,m.year
+), ranked AS (
+ SELECT title,year,avg_rating,
+        RANK() OVER (ORDER BY avg_rating DESC) rating_place
+ FROM a
+)
+SELECT title AS 'Фильм',year AS 'Год',
+ ROUND(avg_rating,3) AS 'Средняя оценка',
+ rating_place AS 'Место в рейтинге'
+FROM ranked
+ORDER BY year,title
+LIMIT 20;"
+echo ""
 
-echo "6. Вывести список из 10 последних зарегистрированных пользователей в формате Фамилия Имя|Дата регистрации (сначала фамилия, потом имя)."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "SELECT substr(name, instr(name, ' ') + 1) || ' ' || substr(name, 1, instr(name, ' ') - 1) || '|' || register_date AS результат FROM users ORDER BY register_date DESC LIMIT 10"
-echo " "
+echo "6. Десять последних зарегистрированных пользователей"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+SELECT
+ substr(name,instr(name,' ')+1) || ' ' ||
+ substr(name,1,instr(name,' ')-1) || '|' || register_date
+ AS 'Фамилия Имя|Дата регистрации'
+FROM users
+ORDER BY register_date DESC
+LIMIT 10;"
+echo ""
 
-echo "7. С помощью рекурсивного CTE составить таблицу умножения для чисел от 1 до 10. Должен получиться один столбец следующего вида: 1x1=1 ... 10x10=100"
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 10), multiplication AS (SELECT n AS i, m AS j FROM numbers CROSS JOIN numbers) SELECT i || 'x' || j || '=' || (i * j) AS таблица_умножения FROM multiplication ORDER BY i, j"
-echo " "
+echo "7. Таблица умножения от 1 до 10 с помощью рекурсивного CTE"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+WITH RECURSIVE multiplication(a,b) AS (
+ SELECT 1,1
+ UNION ALL
+ SELECT CASE WHEN b=10 THEN a+1 ELSE a END,
+        CASE WHEN b=10 THEN 1 ELSE b+1 END
+ FROM multiplication
+ WHERE a<10 OR b<10
+)
+SELECT a||'x'||b||'='||(a*b) AS 'Таблица умножения'
+FROM multiplication;"
+echo ""
 
-echo "8. С помощью рекурсивного CTE выделить все жанры фильмов, имеющиеся в таблице movies (каждый жанр в отдельной строке)."
-echo --------------------------------------------------
-sqlite3 movies_rating.db -box -echo "WITH RECURSIVE split_genres AS (SELECT id, substr(genres, 1, CASE WHEN instr(genres, '|') > 0 THEN instr(genres, '|') - 1 ELSE length(genres) END) AS genre, CASE WHEN instr(genres, '|') > 0 THEN substr(genres, instr(genres, '|') + 1) ELSE '' END AS remaining FROM movies WHERE genres IS NOT NULL AND genres != '' UNION ALL SELECT id, substr(remaining, 1, CASE WHEN instr(remaining, '|') > 0 THEN instr(remaining, '|') - 1 ELSE length(remaining) END) AS genre, CASE WHEN instr(remaining, '|') > 0 THEN substr(remaining, instr(remaining, '|') + 1) ELSE '' END FROM split_genres WHERE remaining != '') SELECT DISTINCT genre AS жанр FROM split_genres ORDER BY genre"
-echo " "
+echo "8. Все жанры фильмов с помощью рекурсивного CTE"
+echo "--------------------------------------------------"
+sqlite3 movies_rating.db -box "
+WITH RECURSIVE genre_split(movie_id,rest,genre) AS (
+ SELECT id,genres||'|','' FROM movies
+ WHERE genres IS NOT NULL AND genres<>''
+ UNION ALL
+ SELECT movie_id,
+        substr(rest,instr(rest,'|')+1),
+        trim(substr(rest,1,instr(rest,'|')-1))
+ FROM genre_split WHERE rest<>''
+)
+SELECT DISTINCT genre AS 'Жанр'
+FROM genre_split
+WHERE genre<>''
+ORDER BY genre;"
